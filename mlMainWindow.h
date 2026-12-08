@@ -290,7 +290,6 @@ protected:
 	void RefreshRunDvars();
 	bool IsNewerLauncherVersion(const QString& AvailableVersion) const;
 	int CompareSemanticVersion(const QString& Left, const QString& Right) const;
-	void BuildBackupToolDock();
 
 	QString UpdateApiUrl() const;
 	QString UpdateReleasesPageUrl() const;
@@ -339,7 +338,6 @@ protected:
 	QSplitter* mCentralWidgetSplitter;
 	QDockWidget* mAssetDockWidget;
 	QDockWidget* mOutputDockWidget;
-	QDockWidget* mBackupDockWidget;
 	QToolBar* mMainToolBar;
 	QWidget* mTopWidget;
 	QWidget* mLeftPanel;
