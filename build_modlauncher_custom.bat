@@ -16,6 +16,7 @@ if "%QTDIR%"=="" (
         set QTDIR=C:\Qt\6.5.3\msvc2019_64
     )
 )
+set QT_INSTALL_ROOT=%QTDIR%
 if "%TL_SDK%"=="" (
     if exist "C:\SteamworksSDK\Steamworks\steamworks_sdk_164\sdk\public\steam\steam_api.h" (
         set TL_SDK=C:\SteamworksSDK\Steamworks\steamworks_sdk_164\sdk
@@ -80,17 +81,34 @@ if not exist "%STEAM_DLL%" (
     exit /b 1
 )
 
-set VSCMD_BAT=C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat
+set VS_INSTALL_PATH=
+set VSWHERE_EXE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe
+if exist "%VSWHERE_EXE%" (
+    for /f "usebackq tokens=* delims=" %%I in (`"%VSWHERE_EXE%" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath`) do set VS_INSTALL_PATH=%%I
+)
+
+set VSCMD_BAT=
+set MSBUILD_EXE=
+if defined VS_INSTALL_PATH (
+    if exist "%VS_INSTALL_PATH%\Common7\Tools\VsDevCmd.bat" set VSCMD_BAT=%VS_INSTALL_PATH%\Common7\Tools\VsDevCmd.bat
+    if exist "%VS_INSTALL_PATH%\MSBuild\Current\Bin\MSBuild.exe" set MSBUILD_EXE=%VS_INSTALL_PATH%\MSBuild\Current\Bin\MSBuild.exe
+)
+set PLATFORM_TOOLSET_ARGUMENT=
+for /d %%I in ("%VS_INSTALL_PATH%\VC\Tools\MSVC\14.5*") do set PLATFORM_TOOLSET_ARGUMENT=/p:PlatformToolset=v145
+
+if not defined VSCMD_BAT set VSCMD_BAT=C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat
 if not exist "%VSCMD_BAT%" set VSCMD_BAT=C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\Common7\Tools\VsDevCmd.bat
 if not exist "%VSCMD_BAT%" set VSCMD_BAT=C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\Common7\Tools\LaunchDevCmd.bat
+if not exist "%VSCMD_BAT%" set VSCMD_BAT=C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat
 
 if not exist "%VSCMD_BAT%" (
     echo ERROR: Visual Studio developer command script not found.
     exit /b 1
 )
 
-set MSBUILD_EXE=C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe
+if not defined MSBUILD_EXE set MSBUILD_EXE=C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe
 if not exist "%MSBUILD_EXE%" set MSBUILD_EXE=C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\MSBuild\Current\Bin\MSBuild.exe
+if not exist "%MSBUILD_EXE%" set MSBUILD_EXE=C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe
 
 if not exist "%MSBUILD_EXE%" (
     echo ERROR: MSBuild.exe not found.
@@ -99,9 +117,10 @@ if not exist "%MSBUILD_EXE%" (
 
 call "%VSCMD_BAT%" -host_arch=x64 -arch=x64
 if errorlevel 1 exit /b %errorlevel%
+set QTDIR=%QT_INSTALL_ROOT%
 
 pushd "%SRC_DIR%"
-"%MSBUILD_EXE%" ModLauncher.sln /m /p:Configuration=%CONFIG% /p:Platform=%PLATFORM%
+"%MSBUILD_EXE%" ModLauncher.sln /m:1 /p:Configuration=%CONFIG% /p:Platform=%PLATFORM% %PLATFORM_TOOLSET_ARGUMENT%
 set BUILD_EXIT=%ERRORLEVEL%
 popd
 

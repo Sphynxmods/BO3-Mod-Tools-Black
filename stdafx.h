@@ -18,6 +18,24 @@
 
 #pragma once
 
+#if defined(_MSC_VER) && _MSC_VER >= 1938
+#include <cstddef>
+namespace stdext
+{
+	template <typename T>
+	inline T* make_checked_array_iterator(T* Iterator, std::size_t)
+	{
+		return Iterator;
+	}
+
+	template <typename T>
+	inline T* make_unchecked_array_iterator(T* Iterator)
+	{
+		return Iterator;
+	}
+}
+#endif
+
 #include <QtWidgets/QtWidgets>
 #include <QtNetwork/QtNetwork>
 #include <QtQml/QtQml>

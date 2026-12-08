@@ -19,7 +19,6 @@
 #include "stdafx.h"
 
 #include "mlMainWindow.h"
-#include "BackupToolPanel.h"
 #include "localization/LocalizationManager.h"
 
 #include <functional>
@@ -28,6 +27,11 @@
 #include <TlHelp32.h>
 #include <utility>
 #include <QTimer>
+extern "C"
+{
+#include "lua51/lua.h"
+#include "lua51/lauxlib.h"
+}
 
 #pragma comment(lib, "steam_api64.lib")
 
@@ -45,7 +49,7 @@ dvar_s gDvars[] = {
 					{"splitscreen", "Enable splitscreen", DVAR_VALUE_BOOL},
 					{"splitscreen_playerCount", "Allocate the number of instances for splitscreen", DVAR_VALUE_INT, 0, 2}
 				 };
-static const char* kLauncherVersion = "1.0.6";
+static const char* kLauncherVersion = "1.0.7";
 // Point these at the repo that publishes the launcher ZIP asset users should install.
 static const char* kLauncherReleaseApiUrl = "https://api.github.com/repos/Sphynxmods/BO3-Mod-Tools-Black/releases/latest";
 static const char* kLauncherReleasesUrl = "https://github.com/Sphynxmods/BO3-Mod-Tools-Black/releases";
@@ -1079,7 +1083,8 @@ void mlMainWindow::PopulateQuickLaunchEntries()
 		mQuickLaunchWidget->AddEntry(Category, Label, Code, Detail, WorkshopId);
 	};
 	AddQuickLaunchEntry("General", LocalizationManager::Instance().tr("common.no_map", "No Map"), "");
-	AddQuickLaunchEntry("Zombies", "Shadows of Evil", "zm_zod");
+	AddQuickLaunchEntry("Zombies", "The Giant", "zm_factory");
+AddQuickLaunchEntry("Zombies", "Shadows of Evil", "zm_zod");
 	AddQuickLaunchEntry("Zombies", "Der Eisendrache", "zm_castle");
 	AddQuickLaunchEntry("Zombies", "Zetsubou No Shima", "zm_island");
 	AddQuickLaunchEntry("Zombies", "Gorod Krovi", "zm_stalingrad");
@@ -1452,6 +1457,68 @@ private:
 	QWidget* mRevealWidget;
 };
 
+class MapImageThumbnail : public QLabel
+{
+public:
+	MapImageThumbnail(const QString& ImagePath, QWidget* Parent)
+		: QLabel(Parent), mImagePath(ImagePath), mPreview(NULL)
+	{
+		setFixedSize(28, 20);
+		setAlignment(Qt::AlignCenter);
+		setCursor(Qt::PointingHandCursor);
+		setToolTip("Hover to preview map image");
+		QPixmap RoundedPixmap(size());
+		RoundedPixmap.fill(Qt::transparent);
+		QPainter Painter(&RoundedPixmap);
+		Painter.setRenderHint(QPainter::Antialiasing, true);
+		QPainterPath ClipPath;
+		ClipPath.addRoundedRect(QRectF(0, 0, width(), height()), 5, 5);
+		Painter.setClipPath(ClipPath);
+		Painter.drawPixmap(rect(), QPixmap(mImagePath).scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+		setPixmap(RoundedPixmap);
+		setStyleSheet("border: 1px solid rgba(255,255,255,0.35); border-radius: 5px;");
+	}
+
+protected:
+	void enterEvent(QEnterEvent* Event)
+	{
+		if (!mPreview)
+		{
+			mPreview = new QDialog(window(), Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+			mPreview->setAttribute(Qt::WA_DeleteOnClose, true);
+			mPreview->setAttribute(Qt::WA_ShowWithoutActivating, true);
+			mPreview->setStyleSheet("QDialog { background: #17191d; border: 1px solid #777; }");
+			QVBoxLayout* Layout = new QVBoxLayout(mPreview);
+			Layout->setContentsMargins(5, 5, 5, 5);
+			QLabel* PreviewImage = new QLabel(mPreview);
+			PreviewImage->setPixmap(QPixmap(mImagePath).scaled(520, 360, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+			Layout->addWidget(PreviewImage);
+			mPreview->adjustSize();
+			QPoint PopupPosition = mapToGlobal(QPoint(width() + 8, 0));
+			if (PopupPosition.x() + mPreview->width() > screen()->availableGeometry().right())
+				PopupPosition.setX(mapToGlobal(QPoint(-mPreview->width() - 8, 0)).x());
+			mPreview->move(PopupPosition);
+			mPreview->show();
+		}
+		QLabel::enterEvent(Event);
+	}
+
+	void leaveEvent(QEvent* Event)
+	{
+		if (mPreview)
+		{
+			QDialog* Preview = mPreview;
+			mPreview = NULL;
+			QTimer::singleShot(120, Preview, &QDialog::close);
+		}
+		QLabel::leaveEvent(Event);
+	}
+
+private:
+	QString mImagePath;
+	QPointer<QDialog> mPreview;
+};
+
 class CategoryTabBar : public QTabBar
 {
 public:
@@ -1532,6 +1599,31 @@ static QString SanitizedFileName(QString Value)
 	if (Value.isEmpty())
 		Value = "default";
 	return Value;
+}
+
+static bool SavePreviewImage(const QString& SourcePath, const QString& TargetPath)
+{
+	QDir().mkpath(QFileInfo(TargetPath).absolutePath());
+	QPixmap Image(SourcePath);
+	if (Image.isNull() || !Image.save(TargetPath, "PNG"))
+		return false;
+	return true;
+}
+
+static QIcon FavoriteMenuIcon(bool IsFavorite)
+{
+	QPixmap IconPixmap(16, 16);
+	IconPixmap.fill(Qt::transparent);
+	QPolygon Star;
+	Star << QPoint(8, 0) << QPoint(10, 5) << QPoint(15, 6) << QPoint(11, 9)
+		<< QPoint(12, 15) << QPoint(8, 12) << QPoint(4, 15) << QPoint(5, 9)
+		<< QPoint(1, 6) << QPoint(6, 5);
+	QPainter Painter(&IconPixmap);
+	Painter.setRenderHint(QPainter::Antialiasing, true);
+	Painter.setPen(QPen(IsFavorite ? QColor("#f0c45a") : QColor("#aeb5bf"), 1));
+	Painter.setBrush(IsFavorite ? QColor("#f0c45a") : QColor("#727b87"));
+	Painter.drawPolygon(Star);
+	return QIcon(IconPixmap);
 }
 
 static QString HumanizedVersionLabel(const QString& Value)
@@ -2267,6 +2359,8 @@ static bool IsLogBlockHeader(const QString& Text)
 		|| Lower.startsWith("philipx")
 		|| Lower.startsWith("philip")
 		|| Lower.startsWith("linking ")
+		|| Lower.startsWith("lua preflight:")
+		|| Lower.startsWith("lua error:")
 		|| Lower.startsWith("^1material ")
 		|| Lower.startsWith("<error:")
 		|| Lower.contains("linker_modtools.exe")
@@ -2955,6 +3049,59 @@ static BOOL CALLBACK FindVisibleWindowForProcess(HWND WindowHandle, LPARAM Param
 	return FALSE;
 }
 
+static QStringList LuaSourcesForZone(const QString& ContentRoot, const QString& ZoneFile)
+{
+	QStringList Sources;
+	QFile Zone(ZoneFile);
+	if (!Zone.open(QIODevice::ReadOnly | QIODevice::Text))
+		return Sources;
+
+	const QString GameRoot = QDir::cleanPath(QString("%1/../..").arg(ContentRoot));
+	const QRegularExpression RawfileExpression("^rawfile\\s*,\\s*([^,\\s]+\\.(?:lua|luac))\\s*$", QRegularExpression::CaseInsensitiveOption);
+	QSet<QString> Added;
+	while (!Zone.atEnd())
+	{
+		const QString Line = QString::fromUtf8(Zone.readLine()).trimmed();
+		if (Line.startsWith("//"))
+			continue;
+		const QRegularExpressionMatch Match = RawfileExpression.match(Line);
+		if (!Match.hasMatch())
+			continue;
+
+		QString AssetPath = Match.captured(1);
+		AssetPath.replace('\\', '/');
+		if (AssetPath.endsWith(".luac", Qt::CaseInsensitive))
+			AssetPath.chop(1);
+
+		QStringList Candidates;
+		Candidates << QDir::cleanPath(QString("%1/%2").arg(ContentRoot, AssetPath));
+		Candidates << QDir::cleanPath(QString("%1/share/raw/%2").arg(GameRoot, AssetPath));
+		if (AssetPath.startsWith("ui/", Qt::CaseInsensitive))
+			Candidates << QDir::cleanPath(QString("%1/share/raw/scripts/ui/%2").arg(GameRoot, AssetPath.mid(3)));
+		else if (AssetPath.startsWith("lua/", Qt::CaseInsensitive))
+			Candidates << QDir::cleanPath(QString("%1/share/raw/scripts/lua/%2").arg(GameRoot, AssetPath.mid(4)));
+
+		for (const QString& Candidate : Candidates)
+		{
+			const QString Key = QDir::cleanPath(Candidate).toLower();
+			if (QFileInfo(Candidate).isFile() && !Added.contains(Key))
+			{
+				Sources << Candidate;
+				Added.insert(Key);
+				break;
+			}
+		}
+	}
+	return Sources;
+}
+
+static void AddLuaPreflight(QList<QPair<QString, QStringList>>& Commands, const QString& ContentRoot, const QString& ZoneFile)
+{
+	const QStringList Sources = LuaSourcesForZone(ContentRoot, ZoneFile);
+	if (!Sources.isEmpty())
+		Commands.append(qMakePair(QString("__lua_preflight__"), Sources));
+}
+
 mlBuildThread::mlBuildThread(const QList<QPair<QString, QStringList>>& Commands, bool IgnoreErrors)
 	: mCommands(Commands), mSuccess(false), mCancel(false), mIgnoreErrors(IgnoreErrors), mActiveProcessId(0)
 {
@@ -2966,6 +3113,58 @@ void mlBuildThread::run()
 
 	for (const QPair<QString, QStringList>& Command : mCommands)
 	{
+		if (Command.first == "__lua_preflight__")
+		{
+			QElapsedTimer CommandTimer;
+			CommandTimer.start();
+			lua_State* Lua = luaL_newstate();
+			if (!Lua)
+			{
+				emit OutputReady("Lua preflight: could not create Lua 5.1 compiler state.\n");
+				mSuccess = false;
+				return;
+			}
+
+			emit OutputReady(QString("Lua preflight: checking %1 source file(s).\n").arg(Command.second.size()));
+			for (const QString& FilePath : Command.second)
+			{
+				if (mCancel)
+				{
+					lua_close(Lua);
+					mSuccess = false;
+					return;
+				}
+
+				QFile File(FilePath);
+				if (!File.open(QIODevice::ReadOnly))
+				{
+					emit OutputReady(QString("Lua error: could not read %1\n").arg(QDir::toNativeSeparators(FilePath)));
+					lua_close(Lua);
+					mSuccess = false;
+					emit CommandFinished(Command.first, Command.second, CommandTimer.elapsed(), 1);
+					return;
+				}
+
+				const QByteArray Source = File.readAll();
+				const QByteArray ChunkName = QByteArray("@") + QDir::toNativeSeparators(FilePath).toLocal8Bit();
+				const int Result = luaL_loadbuffer(Lua, Source.constData(), static_cast<size_t>(Source.size()), ChunkName.constData());
+				if (Result != 0)
+				{
+					const char* Error = lua_tostring(Lua, -1);
+					emit OutputReady(QString("Lua error: %1").arg(QString::fromLocal8Bit(Error ? Error : "Lua syntax error")) + "\n");
+					lua_close(Lua);
+					mSuccess = false;
+					emit CommandFinished(Command.first, Command.second, CommandTimer.elapsed(), 1);
+					return;
+				}
+				lua_settop(Lua, 0);
+			}
+			lua_close(Lua);
+			emit OutputReady("Lua preflight: all referenced Lua sources parsed successfully.\n");
+			emit CommandFinished(Command.first, Command.second, CommandTimer.elapsed(), 0);
+			continue;
+		}
+
 		if (IsGameLaunchCommand(Command.first, Command.second))
 		{
 			emit OutputReady(Command.first + ' ' + Command.second.join(' ') + "\n");
@@ -2989,17 +3188,21 @@ void mlBuildThread::run()
 		mActiveProcessId = Process->processId();
 		for (;;)
 		{
-			Sleep(100);
-
-			if (Process->waitForReadyRead(0))
-				emit OutputReady(Process->readAll());
-
-			QProcess::ProcessState State = Process->state();
-			if (State == QProcess::NotRunning)
-				break;
-
 			if (mCancel)
 				Process->kill();
+
+			Process->waitForReadyRead(100);
+			const QByteArray Output = Process->readAll();
+			if (!Output.isEmpty())
+				emit OutputReady(Output);
+
+			if (Process->state() == QProcess::NotRunning)
+			{
+				const QByteArray Tail = Process->readAll();
+				if (!Tail.isEmpty())
+					emit OutputReady(Tail);
+				break;
+			}
 		}
 		mActiveProcessId = 0;
 
@@ -3196,7 +3399,6 @@ mlMainWindow::mlMainWindow()
 	mCentralWidgetSplitter = NULL;
 	mAssetDockWidget = NULL;
 	mOutputDockWidget = NULL;
-	mBackupDockWidget = NULL;
 	mMainToolBar = NULL;
 	mTopWidget = NULL;
 	mLeftPanel = NULL;
@@ -6061,27 +6263,6 @@ void mlMainWindow::ApplyLauncherLayout()
 	mAssetDockWidget->raise();
 	mOutputDockWidget->raise();
 
-	BuildBackupToolDock();
-	if (mBackupDockWidget)
-	{
-		addDockWidget(Qt::RightDockWidgetArea, mBackupDockWidget);
-		mBackupDockWidget->hide();
-	}
-}
-
-void mlMainWindow::BuildBackupToolDock()
-{
-	if (mBackupDockWidget)
-		return;
-
-	mBackupDockWidget = new QDockWidget(mLocalization->tr("common.backup_tool", "Backup Tool"), this);
-	mBackupDockWidget->setObjectName("BackupDockWidget");
-	mBackupDockWidget->setAllowedAreas(Qt::AllDockWidgetAreas);
-	mBackupDockWidget->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
-	mBackupDockWidget->setMinimumSize(560, 700);
-
-	BackupToolPanel* Panel = new BackupToolPanel(mGamePath, mBackupDockWidget);
-	mBackupDockWidget->setWidget(Panel);
 }
 
 
@@ -7465,6 +7646,72 @@ bool mlMainWindow::PromptForDisplayName(int ItemType, const QString& ContainerNa
 	ColorLayout->addWidget(ClearColorButton);
 	FormLayout->addRow("Selection color:", ColorWidget);
 
+	const bool HasPreviewImage = ItemType == ML_ITEM_MAP || ItemType == ML_ITEM_MOD_GROUP;
+	const QString PreviewImagePath = HasPreviewImage
+		? QDir(LauncherDataRoot()).filePath(QString("%1/%2.png").arg(ItemType == ML_ITEM_MAP ? "map_images" : "mod_images", SanitizedFileName(EntryName)))
+		: QString();
+	QString PendingPreviewImagePath;
+	bool RemovePreviewImage = false;
+	QLabel* PreviewImageLabel = NULL;
+	QPushButton* RemovePreviewImageButton = NULL;
+	if (HasPreviewImage)
+	{
+		QWidget* ImageWidget = new QWidget(&Dialog);
+		QHBoxLayout* ImageLayout = new QHBoxLayout(ImageWidget);
+		ImageLayout->setContentsMargins(0, 0, 0, 0);
+		ImageLayout->setSpacing(8);
+		PreviewImageLabel = new QLabel(ImageWidget);
+		PreviewImageLabel->setFixedSize(128, 72);
+		PreviewImageLabel->setAlignment(Qt::AlignCenter);
+		PreviewImageLabel->setStyleSheet("background:#25272b; border:1px solid #555; border-radius:4px; color:#aeb5bf;");
+		ImageLayout->addWidget(PreviewImageLabel);
+
+		QVBoxLayout* ImageButtonsLayout = new QVBoxLayout();
+		ImageButtonsLayout->setContentsMargins(0, 0, 0, 0);
+		QPushButton* ChoosePreviewImageButton = new QPushButton("Choose Image...", ImageWidget);
+		RemovePreviewImageButton = new QPushButton("Remove Image", ImageWidget);
+		ImageButtonsLayout->addWidget(ChoosePreviewImageButton);
+		ImageButtonsLayout->addWidget(RemovePreviewImageButton);
+		ImageButtonsLayout->addStretch(1);
+		ImageLayout->addLayout(ImageButtonsLayout, 1);
+		FormLayout->addRow("Preview image:", ImageWidget);
+
+		auto RefreshPreviewImage = [=, &PendingPreviewImagePath, &RemovePreviewImage]()
+		{
+			const QString PreviewPath = !PendingPreviewImagePath.isEmpty()
+				? PendingPreviewImagePath
+				: (RemovePreviewImage ? QString() : PreviewImagePath);
+			const QPixmap Image(PreviewPath);
+			if (PreviewPath.isEmpty() || Image.isNull())
+			{
+				PreviewImageLabel->setPixmap(QPixmap());
+				PreviewImageLabel->setText("No image");
+			}
+			else
+			{
+				PreviewImageLabel->setText(QString());
+				PreviewImageLabel->setPixmap(Image.scaled(PreviewImageLabel->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+			}
+			RemovePreviewImageButton->setEnabled(!PendingPreviewImagePath.isEmpty() || QFileInfo(PreviewImagePath).isFile());
+		};
+		connect(ChoosePreviewImageButton, &QPushButton::clicked, &Dialog, [&, this]()
+		{
+			const QString SelectedImagePath = QFileDialog::getOpenFileName(&Dialog, "Select Preview Image", QString(), "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
+			if (SelectedImagePath.isEmpty())
+				return;
+			PendingPreviewImagePath = SelectedImagePath;
+			RemovePreviewImage = false;
+			RefreshPreviewImage();
+		});
+		connect(RemovePreviewImageButton, &QPushButton::clicked, &Dialog, [&, this]()
+		{
+			PendingPreviewImagePath.clear();
+			RemovePreviewImage = QFileInfo(PreviewImagePath).isFile();
+			RefreshPreviewImage();
+		});
+		RefreshPreviewImage();
+	}
+
 	QDialogButtonBox* ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &Dialog);
 	connect(ButtonBox, SIGNAL(accepted()), &Dialog, SLOT(accept()));
 	connect(ButtonBox, SIGNAL(rejected()), &Dialog, SLOT(reject()));
@@ -7493,6 +7740,20 @@ bool mlMainWindow::PromptForDisplayName(int ItemType, const QString& ContainerNa
 
 	if (Dialog.exec() != QDialog::Accepted)
 		return false;
+
+	if (HasPreviewImage && !PendingPreviewImagePath.isEmpty())
+	{
+		if (!SavePreviewImage(PendingPreviewImagePath, PreviewImagePath))
+		{
+			QMessageBox::warning(this, "Preview Image", QString("Could not save preview image to '%1'.").arg(QDir::toNativeSeparators(PreviewImagePath)));
+			return false;
+		}
+	}
+	else if (HasPreviewImage && RemovePreviewImage && QFileInfo(PreviewImagePath).isFile() && !QFile::remove(PreviewImagePath))
+	{
+		QMessageBox::warning(this, "Preview Image", QString("Could not remove preview image '%1'.").arg(QDir::toNativeSeparators(PreviewImagePath)));
+		return false;
+	}
 
 	SetDisplayNameForEntry(FavoriteKey, DisplayNameEdit->text().trimmed());
 	SetDisplayColorForEntry(FavoriteKey, ColorEdit->text());
@@ -7685,6 +7946,12 @@ QWidget* mlMainWindow::CreateItemTitleWidget(QTreeWidgetItem* Item, int ItemType
 	Layout->addStretch(1);
 	if (ItemType == ML_ITEM_MAP || ItemType == ML_ITEM_MOD_GROUP)
 	{
+		const QString ImagePath = QDir(LauncherDataRoot()).filePath(QString("%1/%2.png").arg(ItemType == ML_ITEM_MAP ? "map_images" : "mod_images", SanitizedFileName(EntryName)));
+		if (QFileInfo(ImagePath).isFile())
+		{
+			Layout->addWidget(new MapImageThumbnail(ImagePath, Widget), 0, Qt::AlignVCenter);
+			Layout->addSpacing(5);
+		}
 		QLabel* SizeLabel = new QLabel(FormatDataSizeBytes(ItemDiskSizeBytes(ItemType, ContainerName, EntryName)), Widget);
 		SizeLabel->setObjectName("ItemSizeLabel");
 		SizeLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -7810,16 +8077,24 @@ void mlMainWindow::RunQuickAction(int ItemType, const QString& ContainerName, co
 	{
 		if (ItemType == ML_ITEM_MAP)
 		{
+			const QString ContentRoot = QString("%1/usermaps/%2").arg(mGamePath, EntryName);
+			AddLuaPreflight(Commands, ContentRoot, QString("%1/zone_source/%2.zone").arg(ContentRoot, EntryName));
 			Commands.append(QPair<QString, QStringList>(QString("%1/bin/linker_modtools.exe").arg(mToolsPath), QStringList() << LanguageArgs << "-modsource" << EntryName));
 		}
 		else if (ItemType == ML_ITEM_MOD)
 		{
+			const QString ContentRoot = QString("%1/mods/%2").arg(mGamePath, ContainerName);
+			AddLuaPreflight(Commands, ContentRoot, QString("%1/zone_source/%2.zone").arg(ContentRoot, EntryName));
 			Commands.append(QPair<QString, QStringList>(QString("%1/bin/linker_modtools.exe").arg(mToolsPath), QStringList() << LanguageArgs << "-fs_game" << ContainerName << "-modsource" << EntryName));
 		}
 		else if (ItemType == ML_ITEM_MOD_GROUP)
 		{
+			const QString ContentRoot = QString("%1/mods/%2").arg(mGamePath, ContainerName);
 			for (const QString& ZoneName : ModZoneNames(ContainerName))
+			{
+				AddLuaPreflight(Commands, ContentRoot, QString("%1/zone_source/%2.zone").arg(ContentRoot, ZoneName));
 				Commands.append(QPair<QString, QStringList>(QString("%1/bin/linker_modtools.exe").arg(mToolsPath), QStringList() << LanguageArgs << "-fs_game" << ContainerName << "-modsource" << ZoneName));
+			}
 		}
 	}
 
@@ -8303,30 +8578,38 @@ void mlMainWindow::ContextMenuRequested(const QPoint& Position)
 	if (ItemTypeId == ML_ITEM_UNKNOWN)
 		return;
 
-	QIcon GameIcon(":/resources/BlackOps3.png");
-
 	QMenu* Menu = new QMenu;
 	Menu->setStyleSheet(
-		"QMenu { padding: 6px; }"
+		"QMenu { padding: 5px; }"
+		"QMenu::item { padding: 5px 24px 5px 8px; }"
+		"QMenu::separator { height: 1px; background: rgba(255,255,255,0.18); margin: 4px 7px; }"
+		"QMenu::section { padding: 6px 8px 3px; color: #aeb5bf; font-size: 9pt; font-weight: 700; }"
 		"#DangerMenuSection { padding-top: 4px; }"
 		"#DangerMenuButton {"
 		" background: transparent; color: #ff7b7b; border: 0;"
 		" padding: 4px 8px; text-align: left; font-weight: 700; }"
 		"#DangerMenuButton:hover { background: #4a2020; border: 0; color: #ff9f66; }"
 		"#DangerMenuButton:pressed { background: #351616; border: 0; color: #ffb0b0; }");
-		QAction* RunAction = Menu->addAction(GameIcon, QString("Run %1").arg(ItemType), this, SLOT(OnRunMapOrMod()));
-		RunAction->setEnabled(ItemCheckState(Item) == Qt::Checked);
-	Menu->addSeparator();
+	QAction* RunAction = Menu->addAction(style()->standardIcon(QStyle::SP_MediaPlay), QString("Run %1").arg(ItemType), this, SLOT(OnRunMapOrMod()));
+	RunAction->setEnabled(ItemCheckState(Item) == Qt::Checked);
+	Menu->addSection(ItemTypeId == ML_ITEM_MAP ? "Map" : "Mod");
 	QAction* InformationAction = Menu->addAction(style()->standardIcon(QStyle::SP_FileDialogInfoView), "Information");
 	connect(InformationAction, &QAction::triggered, this, [=]() { ShowItemInformationDialog(Item); });
-	Menu->addSeparator();
-
 	if (ItemTypeId == ML_ITEM_MAP)
-		Menu->addAction(mActionFileLevelEditor);
-
+	{
+		QAction* RadiantAction = Menu->addAction(QIcon(":/resources/Radiant.png"), "Open Radiant");
+		connect(RadiantAction, &QAction::triggered, this, [=]()
+		{
+			mFileListWidget->setCurrentItem(Item);
+			OnFileLevelEditor();
+		});
+	}
 	if (ItemTypeId == ML_ITEM_MAP || ItemTypeId == ML_ITEM_MOD)
-		Menu->addAction(mLocalization->tr("context.edit_zone_file", "Edit Zone File"), this, SLOT(OnOpenZoneFile()));
-	QAction* PublishAction = Menu->addAction(QString("Publish %1").arg(ItemType));
+		Menu->addAction(style()->standardIcon(QStyle::SP_FileIcon), mLocalization->tr("context.edit_zone_file", "Edit Zone File"), this, SLOT(OnOpenZoneFile()));
+	Menu->addAction(style()->standardIcon(QStyle::SP_DirOpenIcon), QString("Open %1 Folder").arg(ItemType), this, SLOT(OnOpenModRootFolder()));
+
+	Menu->addSection("Actions");
+	QAction* PublishAction = Menu->addAction(QIcon(":/resources/upload.png"), QString("Publish %1").arg(ItemType));
 	connect(PublishAction, &QAction::triggered, this, [=]()
 	{
 		std::function<void(QTreeWidgetItem*)> ClearCheckedItems = [&](QTreeWidgetItem* Parent)
@@ -8344,14 +8627,29 @@ void mlMainWindow::ContextMenuRequested(const QPoint& Position)
 		mFileListWidget->setCurrentItem(Item);
 		OnEditPublish();
 	});
-	Menu->addAction(QString("Open %1 Folder").arg(ItemType), this, SLOT(OnOpenModRootFolder()));
-	Menu->addAction(QString("Duplicate %1...").arg(ItemType), this, SLOT(OnDuplicateItem()));
-	Menu->addAction(QString("Rename %1...").arg(ItemType), this, SLOT(OnRenameItem()));
-	Menu->addAction(QString("Analyze %1...").arg(ItemType), this, SLOT(OnAnalyzeItem()));
-	Menu->addAction(IsFavoriteEntry(GetItemFavoriteKey(Item)) ? "Remove Favorite" : "Add Favorite", this, SLOT(OnToggleFavorite()));
-	QAction* NotesAction = Menu->addAction(mLocalization->tr("context.notes", "Notes..."));
+	Menu->addAction(style()->standardIcon(QStyle::SP_FileIcon), QString("Duplicate %1...").arg(ItemType), this, SLOT(OnDuplicateItem()));
+	Menu->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView), QString("Rename %1...").arg(ItemType), this, SLOT(OnRenameItem()));
+	Menu->addAction(QIcon(":/resources/diagnosis.png"), QString("Analyze %1...").arg(ItemType), this, SLOT(OnAnalyzeItem()));
+
+	if (SupportsDisplayName(ItemTypeId))
+	{
+		Menu->addSection("Display Options");
+		QAction* DisplayOptionsAction = Menu->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView), "Display Options...");
+		connect(DisplayOptionsAction, &QAction::triggered, this, [=]()
+		{
+			if (PromptForDisplayName(ItemTypeId, GetItemContainerName(Item), GetItemEntryName(Item), GetItemFavoriteKey(Item)))
+				PopulateFileList();
+		});
+	}
+
+	Menu->addSection("Organization");
+	const bool IsFavorite = IsFavoriteEntry(GetItemFavoriteKey(Item));
+	Menu->addAction(FavoriteMenuIcon(IsFavorite), IsFavorite ? "Remove Favorite" : "Add Favorite", this, SLOT(OnToggleFavorite()));
+	QAction* NotesAction = Menu->addAction(style()->standardIcon(QStyle::SP_FileDialogInfoView), mLocalization->tr("context.notes", "Notes..."));
 	connect(NotesAction, &QAction::triggered, this, [=]() { EditNotesForItem(Item); });
-	QAction* EditWorkshopJsonAction = Menu->addAction(mLocalization->tr("context.edit_workshop_json", "Edit workshop.json..."));
+
+	Menu->addSection("Workshop");
+	QAction* EditWorkshopJsonAction = Menu->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView), mLocalization->tr("context.edit_workshop_json", "Edit workshop.json..."));
 	connect(EditWorkshopJsonAction, &QAction::triggered, this, [=]()
 	{
 		const QString ItemFolder = (ItemTypeId == ML_ITEM_MAP)
@@ -8359,9 +8657,11 @@ void mlMainWindow::ContextMenuRequested(const QPoint& Position)
 			: QString("%1/mods/%2/zone").arg(mGamePath, GetItemContainerName(Item));
 		EditJsonTextDialog(this, QDir::cleanPath(QString("%1/workshop.json").arg(ItemFolder)), "Edit workshop.json");
 	});
-	QAction* WorkshopVersionsAction = Menu->addAction(mLocalization->tr("context.workshop_versions", "Workshop Versions..."));
+	QAction* WorkshopVersionsAction = Menu->addAction(style()->standardIcon(QStyle::SP_DriveHDIcon), mLocalization->tr("context.workshop_versions", "Workshop Versions..."));
 	connect(WorkshopVersionsAction, &QAction::triggered, this, [=]() { ShowWorkshopVersionsDialog(Item); });
-	Menu->addAction(mLocalization->tr("context.clean_xpaks", "Clean XPaks"), this, SLOT(OnCleanXPaks()));
+
+	Menu->addSection("Maintenance");
+	Menu->addAction(style()->standardIcon(QStyle::SP_BrowserReload), mLocalization->tr("context.clean_xpaks", "Clean XPaks"), this, SLOT(OnCleanXPaks()));
 	Menu->addSeparator();
 
 	QWidgetAction* DeleteAction = new QWidgetAction(Menu);
@@ -8373,13 +8673,13 @@ void mlMainWindow::ContextMenuRequested(const QPoint& Position)
 	DeleteLayout->setSpacing(0);
 	QPushButton* DeleteButton = new QPushButton(DeleteWidget);
 	DeleteButton->setFlat(true);
-	DeleteButton->setIcon(Menu->style()->standardIcon(QStyle::SP_MessageBoxWarning));
+	DeleteButton->setIcon(Menu->style()->standardIcon(QStyle::SP_TrashIcon));
 	DeleteButton->setIconSize(QSize(13, 13));
 	DeleteButton->setText(QString("Delete %1").arg(ItemType));
 	DeleteButton->setObjectName("DangerMenuButton");
 	DeleteButton->setCursor(Qt::PointingHandCursor);
 	DeleteButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	DeleteButton->setMinimumHeight(24);
+	DeleteButton->setMinimumHeight(28);
 	DeleteLayout->addWidget(DeleteButton);
 	connect(DeleteButton, &QPushButton::clicked, Menu, [=]()
 	{
@@ -8954,6 +9254,7 @@ void mlMainWindow::StartBuild(BuildLanguageMode Mode)
 			{
 				AddUpdateDBCommand();
 
+				AddLuaPreflight(Commands, QString("%1/usermaps/%2").arg(mGamePath, MapName), QString("%1/usermaps/%2/zone_source/%2.zone").arg(mGamePath, MapName));
 				Commands.append(QPair<QString, QStringList>(QString("%1/bin/linker_modtools.exe").arg(mToolsPath), QStringList() << LanguageArgs << "-modsource" << MapName));
 			}
 
@@ -8978,6 +9279,8 @@ void mlMainWindow::StartBuild(BuildLanguageMode Mode)
 						if (Child->data(0, ML_ITEM_CHECKSTATE_ROLE).toInt() == Qt::Checked)
 						{
 							QString ZoneName = GetItemEntryName(Child);
+							const QString ContentRoot = QString("%1/mods/%2").arg(mGamePath, ModName);
+							AddLuaPreflight(Commands, ContentRoot, QString("%1/zone_source/%2.zone").arg(ContentRoot, ZoneName));
 							Commands.append(QPair<QString, QStringList>(QString("%1/bin/linker_modtools.exe").arg(mToolsPath), QStringList() << LanguageArgs << "-fs_game" << ModName << "-modsource" << ZoneName));
 						}
 					}
@@ -8985,6 +9288,8 @@ void mlMainWindow::StartBuild(BuildLanguageMode Mode)
 				else
 				{
 					QString ZoneName = GetItemEntryName(Item);
+					const QString ContentRoot = QString("%1/mods/%2").arg(mGamePath, ModName);
+					AddLuaPreflight(Commands, ContentRoot, QString("%1/zone_source/%2.zone").arg(ContentRoot, ZoneName));
 					Commands.append(QPair<QString, QStringList>(QString("%1/bin/linker_modtools.exe").arg(mToolsPath), QStringList() << LanguageArgs << "-fs_game" << ModName << "-modsource" << ZoneName));
 				}
 			}
@@ -11083,7 +11388,8 @@ void mlMainWindow::UpdateTheme()
 				"#ItemNameButton { background: transparent; border: 0; padding: 0; text-align: left; color: #e9e9e9; font-weight: 400; }"
 				"#ItemInternalNameLabel, #ItemTypeTag { color: #9a9a9a; padding: 0; margin-left: 2px; }"
 				"#QuickLaunchCombo { min-height: 34px; max-height: 34px; }"
-				"#QuickLaunchButton { min-height: 34px; max-height: 34px; padding: 3px 8px; text-align: left; color: #000000; }"
+				"#QuickLaunchButton { min-height: 34px; max-height: 34px; padding: 3px 8px; text-align: left; background: #5f5f5f; border: 1px solid #7a7a7a; border-radius: 6px; color: #e4e4e4; }"
+				"#QuickLaunchButton:pressed { background: #4d4d4d; }"
 				"#QuickLaunchPopup { background: #3d3d3d; border: 1px solid #7a7a7a; }"
 				"#QuickLaunchSearch { min-height: 24px; padding: 4px 8px; background: #5f5f5f; border: 1px solid #7a7a7a; color: #e4e4e4; }"
 				"#QuickLaunchTabs::tab { padding: 4px 8px; margin-right: 2px; background: #555555; border: 1px solid #767676; color: #d6d6d6; }"
@@ -11112,6 +11418,7 @@ void mlMainWindow::UpdateTheme()
 			+ "#ItemTitleWidget[hovered=\"true\"] #ItemNameButton, #ItemTitleWidget[hovered=\"true\"] #ItemInternalNameLabel, #ItemTitleWidget[hovered=\"true\"] #ItemTypeTag { color: #111111; }"
 			+ "#ItemTitleWidget[selected=\"true\"] #ItemNameButton, #ItemTitleWidget[selected=\"true\"] #ItemInternalNameLabel, #ItemTitleWidget[selected=\"true\"] #ItemTypeTag { color: #000000; }"
 			+ QString("#LogFiltersButton:hover { background: transparent; border: 0; color: %1; }").arg(AccentHoverLight)
+			+ QString("#QuickLaunchButton:hover { background: #707070; border-color: %1; color: #ffffff; }").arg(AccentHoverLight)
 + QString("#QuickMiniActionButton:hover { border-color: %1; color: %1; }").arg(AccentHoverLight)
 + QString("#DisplayNameAddButton:hover { background: #707070; border-color: %1; color: %1; }").arg(AccentHoverLight)
 + "#WorkshopVersionsList { border: 1px solid #5a5a5a; background: #262626; outline: 0; }"
